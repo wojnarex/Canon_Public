@@ -1,42 +1,54 @@
 # Canon
 
-Canon answers questions about the published technical standards of one electricity distribution network operator. It is meant for designers of distribution networks. The user asks in everyday Polish and gets a short introduction and a list of findings. Each finding has a plain-language sentence, the verbatim quote, the point number, the page, and a link that opens the source PDF on that page. If the standards do not settle the question, Canon says so and shows the three nearest points instead of guessing.
+Canon to moduł aplikacji webowej Ordo, czyli portalu w przeglądarce dla biur projektowych sieci elektroenergetycznych. Odpowiada na pytania projektantów o opublikowane standardy techniczne jednego operatora sieci dystrybucyjnej. Każda odpowiedź zawiera cytat ze standardu, numer punktu i link do właściwej strony PDF. Gdy standardy nie rozstrzygają pytania, Canon mówi to wprost i pokazuje trzy najbliższe punkty zamiast zgadywać.
 
-This repository contains a description only. The code is private; a walkthrough is available on request.
+To repozytorium zawiera tylko opis. Kod jest prywatny.
 
-## How it works
+## Jak to działa
+
+Canon działa w przeglądarce, bez instalacji. Użytkownik loguje się do Ordo linkiem wysłanym e-mailem i otwiera stronę modułu Canon. Pytanie jest obsługiwane na serwerze, w jednym żądaniu, bez kolejki zadań w tle.
 
 ```
-question -> query rewrite -> search (parallel) -> merge -> context -> model -> code checks -> answer / refusal
+pytanie -> przeformułowanie -> wyszukiwanie (równolegle) -> scalenie -> kontekst -> model -> kontrole w kodzie -> odpowiedź / odmowa
 ```
 
-1. The model rewrites the question into 2-4 short queries in the standards' own vocabulary.
-2. The original question and each rewritten query are searched in parallel with Okapi BM25 implemented in Postgres. Query words are cut to prefixes to absorb Polish inflection.
-3. The result lists are merged with Reciprocal Rank Fusion. Vector search (pgvector) is implemented and was measured against BM25; the deployment configuration uses BM25 only unless a vector model is set.
-4. Code, not the model, selects the context: the best hits, their sub-points, cross-referenced points, neighbouring points and points from earlier answers in the thread, within fixed size limits.
-5. The model writes the introduction and the findings from those points, using structured output.
-6. Code checks every finding (see below). Failed findings get one repair attempt, and anything still failing is dropped.
-7. If nothing survives, or the model says the points do not answer the question, the user gets a refusal with the three nearest points.
+1. Użytkownik wpisuje pytanie w jedno pole (od 3 do 2000 znaków). Serwer zapisuje pytanie w bazie przed wywołaniem modelu.
+2. Model zamienia pytanie na 2-4 krótkie zapytania w języku samych standardów.
+3. Pytanie oryginalne i każde z zapytań są wyszukiwane równolegle algorytmem Okapi BM25 zaimplementowanym w Postgresie. Słowa zapytania są obcinane do prefiksów, żeby uwzględnić polską fleksję.
+4. Listy wyników są scalane metodą Reciprocal Rank Fusion. Wyszukiwanie wektorowe (pgvector) jest zaimplementowane i zostało zmierzone względem BM25. Nie poprawiło odpowiedzi, więc Canon używa samego BM25.
+5. Kontekst wybiera kod, nie model. Trafiają do niego: najlepiej dopasowane punkty, ich punkty podrzędne, punkty, do których się odwołują, punkty sąsiednie oraz punkty z wcześniejszych odpowiedzi w wątku. Obowiązują stałe limity liczby punktów i znaków.
+6. Model pisze wstęp i ustalenia wyłącznie na podstawie tych punktów, w ustalonym formacie odpowiedzi. Użytkownik dostaje krótki wstęp i listę ustaleń (najwyżej osiem). Każde ustalenie zawiera zdanie prostym językiem, dosłowny cytat, numer punktu, stronę i link otwierający PDF standardu na tej stronie.
+7. Kod sprawdza każde ustalenie (patrz niżej). Ustalenia, które nie przeszły kontroli, dostają jedną próbę poprawy, a te, które nadal jej nie przechodzą, są odrzucane.
+8. Jeśli nic nie przeszło kontroli albo model uznał, że punkty nie odpowiadają na pytanie, użytkownik dostaje odmowę i trzy najbliższe punkty.
+9. Wynik, użyte fragmenty i koszt pytania (liczony z liczby tokenów) są zapisywane w bazie.
 
-The whole answer has a time limit. The cost of each question is computed from token counts and stored.
+Pod odpowiedzią użytkownik może dopytać w tym samym wątku. Canon uwzględnia wtedy najwyżej trzy ostatnie wymiany w wątku (pytanie i odpowiedź). Odpowiedź można też ocenić i dodać komentarz. Cała odpowiedź ma limit czasu 90 sekund.
 
-## What keeps it correct
+Kliknięcie linku otwiera PDF standardu w nowej karcie, od razu na stronie z cytatem. PDF jest przekazywany przez serwer Ordo i nie jest nigdzie zapisywany. Jeśli pobranie przez serwer się nie uda, karta przechodzi na adres wydawcy standardu.
 
-- A quote must appear in the cited point's text character for character. Only whitespace is normalised. The page is derived from per-line page markers kept with the text.
-- Every number in a finding's sentence must appear in its quote. An introduction with numbers not found in the cited points is replaced by a sentence generated by code.
-- The database enforces a related rule: an answer stored as a point must carry a document, point number, version hash and a verified-quote flag (CHECK constraint).
-- Questions are visible to their author and to portal operators, enforced by Postgres row-level security. A per-user monthly question limit for trial accounts is enforced by a database trigger.
-- The standards are re-checked against the publisher's page once a week. A new version replaces the old one only if it passes quality checks, and a safety fuse stops the run if too many documents would be withdrawn or the page does not respond.
-- The PDF proxy serves only documents listed in the database, over https, from one allowed host. It does not store files.
-- Both repositories have pytest suites; the portal repository also has vitest tests for the frontend. Its deploy workflow runs lint, tests and a build before every deployment.
-- An evaluation tool measures retrieval and full answers per model on a private control set of answerable and unanswerable questions.
+## Co pilnuje poprawności
 
-Limits: only the PDF text layer is read (no OCR), so image-only pages are not covered; a quote must lie within one point; only one publisher's documents are covered.
+- Cytat musi występować w tekście wskazanego punktu znak w znak. Ujednolicane są tylko odstępy. Cytat sklejony z różnych miejsc albo z wielokropkiem jest odrzucany. Strona jest wyliczana ze znaczników stron zapamiętanych razem z tekstem punktu.
+- Każda liczba w zdaniu ustalenia musi występować w jego cytacie. Jeśli wstęp zawiera liczby, których nie ma w cytowanych punktach, wstęp od modelu jest zastępowany zdaniem wygenerowanym przez kod.
+- Baza wymusza regułę pokrewną: odpowiedź zapisana jako punkt musi mieć dokument, numer punktu, sumę kontrolną wersji dokumentu i znacznik sprawdzonego cytatu (ograniczenie CHECK).
+- Pytania z całym wątkiem widzi tylko osoba, która je zadała, oraz operator Ordo. Granicę wymusza row-level security w Postgresie. Backend czyta dane w kontekście tokenu użytkownika, a test automatyczny sprawdza, że dane cudzej firmy nie są zwracane.
+- Limit pytań na użytkownika w miesiącu kalendarzowym dla kont objętych limitem jest egzekwowany wyzwalaczem w bazie. Dopytanie liczy się jak pytanie.
+- Pytania i odpowiedzi są przechowywane 12 miesięcy, potem usuwane automatycznie. Operator może usunąć cały wątek ręcznie.
+- Standardy są sprawdzane co tydzień na stronie wydawcy. Nowa wersja zastępuje poprzednią dopiero po kontroli jakości (m.in. spadek liczby punktów, odsetek podejrzanych punktów, próbka cytatów). Jeśli aktualizacja usunęłaby zbyt wiele dokumentów albo strona wydawcy nie odpowiada, sprawdzanie kończy się bez żadnych zmian.
+- Serwer PDF pobiera tylko adresy zapisane w bazie i widoczne dla użytkownika, tylko przez https i tylko z jednego dozwolonego hosta. Przekierowania są sprawdzane tą samą listą, a rozmiar pliku jest ograniczony do 60 MB.
+- Backend ma testy w pytest, w tym testy izolacji danych na prawdziwym Postgresie. Frontend ma testy w vitest. Logika wyszukiwania i odpowiedzi ma osobny zestaw testów. Zmiany trafiają do działającego modułu dopiero po przejściu testów backendu (z linterem ruff), testów frontendu i budowania.
+- Jakość wyszukiwania i odpowiedzi jest mierzona osobnym narzędziem na zestawie pytań kontrolnych.
 
-## Stack
+Ograniczenia: czytana jest tylko warstwa tekstowa PDF (bez OCR), więc strony będące samym obrazem nie są objęte. Cytat musi leżeć w obrębie jednego punktu. Zakres to standardy jednego wydawcy. Odpowiedź zależy od modelu językowego, dlatego cytat należy sprawdzić w PDF-ie.
 
-Python, FastAPI, Supabase Postgres (row-level security, tsvector, pgvector), Claude models called through the Anthropic API or Google Vertex AI (configurable), React with TypeScript and Vite. Backend on Google Cloud Run, frontend on Cloudflare Pages, deployment and scheduled jobs through GitHub Actions. Canon is one module of a multi-tenant portal.
+## Technologia
 
-## Source
+- Backend: Python i FastAPI, na Google Cloud Run.
+- Baza i logowanie: Supabase (Postgres z row-level security, wyszukiwanie pełnotekstowe, pgvector).
+- Model: Claude, wołany przez API Anthropic, z możliwością przełączenia na Google Vertex AI.
+- Frontend: React, TypeScript i Vite, statyczne pliki na Cloudflare Pages.
+- Wdrożenia i zadania cykliczne: GitHub Actions.
 
-Private. Domain logic and the hosted module live in two separate repositories. A walkthrough is available on request.
+## Kod źródłowy
+
+Kod jest prywatny. Przejście po kodzie jest możliwe na prośbę.
